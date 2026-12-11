@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-
-import '../services/auth_helpers.dart';
-import '../services/referral_prefs.dart';
+// Import paths apne project ke hisaab se check karein
 import '../services/firestore_service.dart';
+import '../services/referral_prefs.dart';
+
+// Image ka original size (background ka aspect ratio)
+const double _designW = 820;
+const double _designH = 1456;
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -14,30 +17,22 @@ class SignupScreen extends StatefulWidget {
 }
 
 class _SignupScreenState extends State<SignupScreen> {
-  // Original image size (width x height)
-  static const double _imgW = 901;
-  static const double _imgH = 1600;
-
-  static const Color _gold = Color(0xFFF5C451);
-
   final _phoneCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
-  final _passwordCtrl = TextEditingController();
-  final _usernameCtrl = TextEditingController();
-
+  final _passCtrl = TextEditingController();
+  final _userCtrl = TextEditingController();
   bool _loading = false;
-  bool _obscure = true;
 
   @override
   void dispose() {
     _phoneCtrl.dispose();
     _emailCtrl.dispose();
-    _passwordCtrl.dispose();
-    _usernameCtrl.dispose();
+    _passCtrl.dispose();
+    _userCtrl.dispose();
     super.dispose();
   }
 
-  void _showMsg(String msg) {
+  void _show(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
@@ -45,43 +40,36 @@ class _SignupScreenState extends State<SignupScreen> {
   Future<void> _signUp() async {
     if (_loading) return;
 
-    final rawPhone = _phoneCtrl.text.trim();
+    final phone = _phoneCtrl.text.trim();
     final email = _emailCtrl.text.trim();
-    final password = _passwordCtrl.text;
-    final username = _usernameCtrl.text.trim();
+    final password = _passCtrl.text;
+    final username = _userCtrl.text.trim();
 
-    if (!isValidPkPhone(rawPhone)) {
-      _showMsg('Sahi phone number daalein (+92 ke saath 10 digits)');
-      return;
+    if (!RegExp(r'^03\d{9}$').hasMatch(phone)) {
+      return _show('Phone number 03XXXXXXXXX format mein likhein');
     }
-    if (!isValidEmail(email)) {
-      _showMsg('Sahi email address daalein');
-      return;
+    if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      return _show('Sahi email address likhein');
     }
     if (password.length < 6) {
-      _showMsg('Password kam se kam 6 characters ka ho');
-      return;
+      return _show('Password kam az kam 6 characters ka ho');
     }
     if (username.length < 3 || username.length > 24) {
-      _showMsg('Username 3 se 24 characters ka ho');
-      return;
+      return _show('Username 3 se 24 characters ka ho');
     }
-
-    final phone = normalizePkPhone(rawPhone);
-    final db = FirebaseFirestore.instance;
 
     setState(() => _loading = true);
 
-    String? pendingInviter;
     try {
+      final db = FirebaseFirestore.instance;
+
       final phoneDup = await db
           .collection('users')
           .where('phone', isEqualTo: phone)
           .limit(1)
           .get();
       if (phoneDup.docs.isNotEmpty) {
-        _showMsg('Yeh phone number pehle se registered hai');
-        return;
+        throw 'Ye phone number pehle se registered hai';
       }
 
       final userDup = await db
@@ -90,45 +78,33 @@ class _SignupScreenState extends State<SignupScreen> {
           .limit(1)
           .get();
       if (userDup.docs.isNotEmpty) {
-        _showMsg('Yeh username pehle se le liya gaya hai');
-        return;
+        throw 'Ye username le liya gaya hai';
       }
 
-      pendingInviter = await ReferralPrefs.consumePending();
-      String? inviterName;
-      if (pendingInviter != null) {
-        final inviterDoc =
-            await db.collection('users').doc(pendingInviter).get();
-        inviterName = inviterDoc.data()?['username'] as String?;
-      }
+      final inviterUid = await ReferralPrefs.getInviterUid();
+      final inviterName = await ReferralPrefs.getInviterName();
 
-      final cred = await FirebaseAuth.instance
-          .createUserWithEmailAndPassword(email: email, password: password);
-      final uid = cred.user!.uid;
+      final cred = await FirebaseAuth.instance.createUserWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
 
       await FirestoreService().createUserProfile(
-        uid: uid,
+        uid: cred.user!.uid,
         phone: phone,
         email: email,
         username: username,
-        invitedByUid: pendingInviter,
+        invitedByUid: inviterUid,
         invitedByName: inviterName,
       );
 
-      if (!mounted) return;
-      if (Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
-      }
+      await ReferralPrefs.clear();
+
+      if (mounted) Navigator.of(context).pop(); // pehle wali navigation ho to wohi rakhein
     } on FirebaseAuthException catch (e) {
-      if (pendingInviter != null) {
-        await ReferralPrefs.savePending(pendingInviter);
-      }
-      _showMsg(authErrorMessage(e));
+      _show(e.message ?? 'Signup mein error aya');
     } catch (e) {
-      if (pendingInviter != null) {
-        await ReferralPrefs.savePending(pendingInviter);
-      }
-      _showMsg('Account nahi bana, dobara koshish karein: $e');
+      _show(e.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -137,173 +113,140 @@ class _SignupScreenState extends State<SignupScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
-      resizeToAvoidBottomInset: true,
-      body: SafeArea(
-        child: Stack(
-          children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                // Width ke hisaab se scale: image screen ki chaurai bhar de
-                final boxW = constraints.maxWidth;
-                final boxH = boxW * (_imgH / _imgW);
-                final screenH = constraints.maxHeight;
-                final contentH = boxH > screenH ? boxH : screenH;
+      backgroundColor: const Color(0xFF0A0410),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth;
+          final h = w * _designH / _designW;
 
-                return SingleChildScrollView(
-                  keyboardDismissBehavior:
-                      ScrollViewKeyboardDismissBehavior.onDrag,
-                  child: SizedBox(
-                    width: boxW,
-                    height: contentH,
-                    child: Stack(
-                      children: [
-                        // Background image
-                        Positioned(
-                          left: 0,
-                          top: 0,
-                          width: boxW,
-                          height: boxH,
-                          child: Image.asset(
-                            'assets/images/sitara_live_signup.jpeg',
-                            fit: BoxFit.fill,
+          return Stack(
+            children: [
+              SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                child: SizedBox(
+                  width: w,
+                  height: h,
+                  child: Stack(
+                    children: [
+                      // Background image
+                      Positioned.fill(
+                        child: Image.asset(
+                          'assets/images/signup_bg.png',
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+
+                      // Phone
+                      _field(
+                        w: w,
+                        h: h,
+                        top: 0.426,
+                        height: 0.07,
+                        controller: _phoneCtrl,
+                        keyboardType: TextInputType.phone,
+                      ),
+
+                      // Email
+                      _field(
+                        w: w,
+                        h: h,
+                        top: 0.520,
+                        height: 0.07,
+                        controller: _emailCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                      ),
+
+                      // Password
+                      _field(
+                        w: w,
+                        h: h,
+                        top: 0.616,
+                        height: 0.07,
+                        controller: _passCtrl,
+                        obscure: true,
+                      ),
+
+                      // Username
+                      _field(
+                        w: w,
+                        h: h,
+                        top: 0.711,
+                        height: 0.07,
+                        controller: _userCtrl,
+                      ),
+
+                      // SIGN UP button (clickable area)
+                      Positioned(
+                        left: w * 0.10,
+                        width: w * 0.80,
+                        top: h * 0.804,
+                        height: h * 0.065,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(40),
+                          onTap: _loading ? null : _signUp,
+                          child: const SizedBox.expand(),
+                        ),
+                      ),
+
+                      // Back button
+                      Positioned(
+                        left: w * 0.02,
+                        top: h * 0.02,
+                        child: IconButton(
+                          icon: const Icon(
+                            Icons.arrow_back,
+                            color: Color(0xFFFFD700),
                           ),
+                          onPressed: () => Navigator.of(context).maybePop(),
                         ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
 
-                        // Phone
-                        _field(
-                          boxW: boxW,
-                          boxH: boxH,
-                          top: 0.425,
-                          controller: _phoneCtrl,
-                          keyboard: TextInputType.phone,
-                        ),
-
-                        // Email
-                        _field(
-                          boxW: boxW,
-                          boxH: boxH,
-                          top: 0.520,
-                          controller: _emailCtrl,
-                          keyboard: TextInputType.emailAddress,
-                        ),
-
-                        // Password
-                        _field(
-                          boxW: boxW,
-                          boxH: boxH,
-                          top: 0.616,
-                          controller: _passwordCtrl,
-                          obscure: _obscure,
-                          suffix: IconButton(
-                            icon: Icon(
-                              _obscure
-                                  ? Icons.visibility_off
-                                  : Icons.visibility,
-                              color: _gold,
-                              size: boxH * 0.028,
-                            ),
-                            onPressed: () =>
-                                setState(() => _obscure = !_obscure),
-                          ),
-                        ),
-
-                        // Username
-                        _field(
-                          boxW: boxW,
-                          boxH: boxH,
-                          top: 0.710,
-                          controller: _usernameCtrl,
-                        ),
-
-                        // SIGN UP button (image ke upar clickable area)
-                        Positioned(
-                          left: boxW * 0.105,
-                          top: boxH * 0.804,
-                          width: boxW * 0.79,
-                          height: boxH * 0.066,
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              borderRadius:
-                                  BorderRadius.circular(boxH * 0.033),
-                              splashColor: _gold.withValues(alpha: 0.25),
-                              onTap: _loading ? null : _signUp,
-                              child: Center(
-                                child: _loading
-                                    ? SizedBox(
-                                        width: boxH * 0.03,
-                                        height: boxH * 0.03,
-                                        child:
-                                            const CircularProgressIndicator(
-                                          strokeWidth: 2.5,
-                                          color: _gold,
-                                        ),
-                                      )
-                                    : const SizedBox.expand(),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
+              if (_loading)
+                Container(
+                  color: Colors.black54,
+                  child: const Center(
+                    child: CircularProgressIndicator(
+                      color: Color(0xFFFFD700),
                     ),
                   ),
-                );
-              },
-            ),
-
-            // Back button (screen ke upar, scroll se alag)
-            Positioned(
-              left: 4,
-              top: 4,
-              child: IconButton(
-                icon: const Icon(Icons.arrow_back, color: _gold),
-                onPressed: () => Navigator.of(context).maybePop(),
-              ),
-            ),
-          ],
-        ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _field({
-    required double boxW,
-    required double boxH,
+    required double w,
+    required double h,
     required double top,
+    required double height,
     required TextEditingController controller,
-    TextInputType keyboard = TextInputType.text,
+    TextInputType? keyboardType,
     bool obscure = false,
-    Widget? suffix,
   }) {
     return Positioned(
-      left: boxW * 0.08,
-      top: boxH * top,
-      width: boxW * 0.84,
-      height: boxH * 0.075,
+      left: w * 0.08,
+      width: w * 0.84,
+      top: h * top,
+      height: h * height,
       child: TextField(
         controller: controller,
-        keyboardType: keyboard,
+        keyboardType: keyboardType,
         obscureText: obscure,
+        cursorColor: const Color(0xFFFFD700),
+        style: const TextStyle(color: Colors.white, fontSize: 16),
         textAlignVertical: TextAlignVertical.center,
-        style: TextStyle(
-          color: Colors.white,
-          fontSize: boxH * 0.021,
-        ),
-        cursorColor: _gold,
         decoration: InputDecoration(
-          isDense: true,
           border: InputBorder.none,
-          enabledBorder: InputBorder.none,
-          focusedBorder: InputBorder.none,
-          filled: false,
-          // Labels image mein already printed hain, is liye hint nahi
-          hintText: null,
-          contentPadding: EdgeInsets.only(
-            left: boxW * 0.17,
-            right: boxW * 0.05,
-          ),
-          suffixIcon: suffix,
+          isDense: true,
+          contentPadding: EdgeInsets.only(left: w * 0.17),
         ),
       ),
     );
